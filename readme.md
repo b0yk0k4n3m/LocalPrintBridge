@@ -12,6 +12,15 @@
 
 ---
 
+## Tải bản phát hành (Download)
+
+- **Tải trực tiếp bản mới nhất (Windows x64):** [LocalPrintBridge-win-x64.zip](https://github.com/b0yk0k4n3m/LocalPrintBridge/releases/latest/download/LocalPrintBridge-win-x64.zip)
+- **Trang danh sách Releases:** https://github.com/b0yk0k4n3m/LocalPrintBridge/releases/latest
+
+Gói `.zip` được build tự động bằng GitHub Actions, gồm `LocalPrintBridge.exe` (self-contained, không cần cài sẵn .NET Runtime), `appsettings.json` (mẫu), `readme.md` và mã kiểm tra `SHA256SUMS.txt` đi kèm trong bản phát hành.
+
+---
+
 ## Tính năng chính
 
 - **Local HTTP API Server** (`http://127.0.0.1:1234`, bật CORS toàn phần): WebPOS có thể lấy danh sách máy in, cổng COM, gửi lệnh in hoặc rung thẻ trực tiếp từ trình duyệt.
@@ -292,6 +301,18 @@ dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=
 ```
 
 File đầu ra nằm tại `bin\Release\net8.0-windows\win-x64\publish\`.
+
+### Phát hành tự động qua GitHub Releases
+
+Repo đã cấu hình workflow [.github/workflows/release.yml](.github/workflows/release.yml) tự động build `win-x64` single-file, đóng gói `LocalPrintBridge-win-x64.zip` kèm `SHA256SUMS.txt` và đăng lên GitHub Releases:
+
+```bash
+# Tạo tag phiên bản mới và đẩy lên GitHub để kích hoạt build & release
+git tag -a v2.1.1 -m "Release v2.1.1"
+git push origin v2.1.1
+```
+
+Hoặc chạy thủ công trên GitHub tại tab **Actions → Build & Release LocalPrintBridge → Run workflow** và nhập tag phiên bản mong muốn.
 
 ---
 
