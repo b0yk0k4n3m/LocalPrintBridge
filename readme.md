@@ -1,14 +1,16 @@
-﻿# LocalPrintBridge (WebPOS Print Bridge v2.1)
+﻿# LocalPrintBridge (WebPOS Print Bridge v3.0)
 
 ![.NET 8](https://img.shields.io/badge/.NET-8.0--windows-512BD4?logo=dotnet&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6?logo=windows&logoColor=white)
-![Version](https://img.shields.io/badge/Version-2.1.0--pager-16a34a)
+![Version](https://img.shields.io/badge/Version-3.0.0--smart-16a34a)
+![Tests](https://img.shields.io/badge/Unit%20Tests-49%20passed-16a34a)
 
-**LocalPrintBridge** là ứng dụng Windows chạy ngầm (System Tray) xây dựng trên **.NET 8 (WinForms + ASP.NET Core)**, đóng vai trò cầu nối giữa hệ thống **MiniERP / WebPOS** với các thiết bị ngoại vi tại cửa hàng:
+**LocalPrintBridge** là ứng dụng Windows chạy ngầm (System Tray) xây dựng trên **.NET 8 (WinForms + ASP.NET Core Minimal API)**, đóng vai trò cầu nối thông minh giữa hệ thống **MiniERP / WebPOS** với toàn bộ thiết bị ngoại vi tại cửa hàng:
 
-- Máy in hóa đơn / tem nhãn qua **USB (Windows Driver RAW)** và **LAN/Wi-Fi (TCP/IP port 9100)** với định dạng **ESC/POS** & **TSPL**.
-- Trạm in tự động từ đám mây (**Autonomous Cloud Print Station**) thông qua **Socket.IO**.
-- Bộ gọi **thẻ rung (Pager)** qua cổng **Serial (COM Port)**.
+- Máy in hóa đơn / tem nhãn qua **USB (Windows Driver RAW + đọc cờ Spooler)** và **LAN/Wi-Fi (TCP/IP port 9100 + cảm biến `ESC/POS DLE EOT`)** với định dạng **ESC/POS** & **TSPL**.
+- Trạm in tự động chịu lỗi từ đám mây (**Autonomous Cloud Print Station**) qua **Socket.IO**, kèm telemetry `station_heartbeat` và 6 lệnh chẩn đoán từ xa.
+- Bộ gọi **thẻ rung (Pager)** qua cổng **Serial (COM Port)** — hỗ trợ cả Local HTTP lẫn Cloud Socket.IO, nhận diện chip USB-Serial thông minh và điều tiết sóng RF.
+- **Mini Local Web Dashboard** nhúng trực tiếp tại `http://127.0.0.1:1234/` (offline, không CDN).
 
 ---
 
@@ -17,67 +19,85 @@
 - **Tải trực tiếp bản mới nhất (Windows x64):** [LocalPrintBridge-win-x64.zip](https://github.com/b0yk0k4n3m/LocalPrintBridge/releases/latest/download/LocalPrintBridge-win-x64.zip)
 - **Trang danh sách Releases:** https://github.com/b0yk0k4n3m/LocalPrintBridge/releases/latest
 
-Gói `.zip` được build tự động bằng GitHub Actions, gồm `LocalPrintBridge.exe` (self-contained, không cần cài sẵn .NET Runtime), `appsettings.json` (mẫu), `readme.md` và mã kiểm tra `SHA256SUMS.txt` đi kèm trong bản phát hành.
+Gói `.zip` được build tự động bằng GitHub Actions, gồm `LocalPrintBridge.exe` (self-contained single-file, không cần cài sẵn .NET Runtime), `appsettings.json` (mẫu), `readme.md` và mã kiểm tra `SHA256SUMS.txt`.
 
 ---
 
-## Tính năng chính
+## Tính năng chính (`v3.0.0-smart`)
 
-- **Local HTTP API Server** (`http://127.0.0.1:1234`, bật CORS toàn phần): WebPOS có thể lấy danh sách máy in, cổng COM, gửi lệnh in hoặc rung thẻ trực tiếp từ trình duyệt.
-- **Autonomous Cloud Print Station (Socket.IO)**: Kết nối tới Backend bằng `BranchToken`, nhận sự kiện `print_job` theo batch, gửi ACK đầy đủ 4 trạng thái (`print_job_received`, `print_job_started`, `print_job_success`, `print_job_failed`), và tự động cảnh báo khi trùng trạm in trong cùng chi nhánh (`print_station_rejected`).
-- **Hàng đợi thông minh theo từng máy in (`PrintQueueManager`)**:
-  - Xử lý **tuần tự** cho cùng một máy in (nghỉ `50ms` giữa 2 lệnh in liên tiếp) và **song song** giữa nhiều máy in khác nhau.
-  - Chống in trùng (**Idempotency**) theo cặp `JobId` + `AttemptCount`, lưu bền vững ra file `cache.json` (ghi nguyên tử qua `cache.json.tmp`, tự dọn mục cũ hơn 1 giờ khi vượt `1000` bản ghi).
-  - Khi một máy in gặp lỗi/offline, tự động hủy các lệnh đang chờ phía sau của đúng máy in đó để tránh in dồn cục khi máy bật lại.
-- **In LAN/USB ổn định**:
-  - **LAN (`TCP/9100`)**: Bật `NoDelay`, gửi *Wake Prefix* trước khi in (`\n\n` cho ESC/POS, `0x00 0x20` cho TSPL), chờ *Warmup Delay*, và tự động *retry* (cách nhau `1.5s`) khi gặp lỗi rớt mạng tạm thời (`TimedOut`, `ConnectionRefused`, `ConnectionReset`, `HostUnreachable`).
-  - **USB (Driver Windows)**: Gửi dữ liệu thô (`RAW`) trực tiếp qua Win32 API `winspool.Drv` và giải phóng bộ nhớ unmanaged an toàn.
-- **Hỗ trợ thẻ rung qua cổng Serial COM (`PagerManager`)**: Liệt kê cổng COM, tự động phát hiện cổng đầu tiên nếu không chỉ định, cache kết nối mở theo cổng (thread-safe) và đóng sạch khi thoát ứng dụng.
-- **Chạy ngầm System Tray tiện lợi**: Đảm bảo chỉ 1 tiến trình chạy bằng Mutex (`WebPOS_PrintBridge_Unique_App`), tự đăng ký khởi động cùng Windows ở lần chạy đầu tiên (`HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`).
+### Điều phối in thông minh & Chịu lỗi
+- **Priority Queue theo từng máy in (`PrintQueueManager`):** 3 mức ưu tiên (`High > Normal > Low`), in tuần tự trong 1 máy (nghỉ `50ms` giữa 2 bill) và song song giữa nhiều máy.
+- **Chống in trùng (Idempotency):** theo cặp `(JobId, AttemptCount)`, lưu nguyên tử ra `cache.json` (`cache.json.tmp` → `File.Move`).
+- **Circuit Breaker & Auto-Failover:** tự mở mạch khi lỗi liên tiếp đạt `FailureThreshold`, chuyển bill sang máy dự phòng (`FallbackTargets` / `ResilienceConfig:FallbackPrinters`), ghép thêm dòng `[FAILOVER FROM ...]` cho bill `ESCPOS` và gửi ACK kèm `actualTarget`, `isFailover`.
+- **Dead-Letter Queue (`dlq.json`) & Reprint tại chỗ:** lưu lại bill lỗi bền vững để nhân viên xem, xóa hoặc in lại (đổi máy đích tùy ý) ngay trên Web Dashboard hoặc từ Cloud.
+
+### Nhận biết phần cứng thời gian thực
+- **Đọc cảm biến máy in thực tế (`PrinterStatusService`):** gửi `ESC/POS DLE EOT 1..4` cho máy LAN (phát hiện Offline, Mở nắp, Hết giấy, Sắp hết giấy, Lỗi dao cắt) và gọi Win32 `GetPrinterW` Level 6 (`PRINTER_INFO_6`) cho máy USB. Cảnh báo ngay qua Balloon Tip System Tray (throttle 60s) và đẩy `printer_status_changed` lên Cloud.
+- **Auto-Discovery LAN (`GET /api/printers/discover`):** quét song song subnet IPv4 nội bộ cổng `9100` (`SemaphoreSlim(64)`).
+- **Smart COM Fingerprinting & RF Pacing (`DeviceDiscoveryService` + `PagerManager`):** đọc Registry PnP nhận diện chip USB-Serial (`CH340`, `CH341`, `CP210`, `FTDI`, `PL2303`...), ghim theo `PreferredHardwareId` và điều tiết khoảng cách tối thiểu (`MinIntervalMs`) giữa 2 lệnh rung liên tiếp.
+
+### Quản trị trực quan, Vận hành từ xa & Bảo mật
+- **Mini Local Web Dashboard (`GET /`):** nhúng trực tiếp trong `.exe`, xem trạng thái tổng quan, quét máy in LAN, in thử, rung thử, kiểm tra cảm biến, quản lý Circuit Breaker, in lại DLQ, xem log gần nhất và sửa cấu hình nóng (`PUT /api/config`).
+- **Cloud Telemetry & Remote Diagnostics:** gửi `station_heartbeat` định kỳ và hỗ trợ 6 lệnh từ xa (`remote_test_print`, `remote_get_logs`, `remote_discover_printers`, `remote_get_dlq`, `remote_reprint_dlq`, `remote_reload_config`).
+- **Zero-Drop Auto-Update (`AutoUpdateService`):** kiểm tra GitHub Releases, xác thực `SHA256SUMS.txt`, bảo toàn tuyệt đối `appsettings.json`, đợi `PendingJobCount == 0` rồi mới thay `.exe` bằng batch script thuần `cmd.exe` (không dùng PowerShell).
+- **Bảo mật nâng cao (`SecurityHelper`):** hỗ trợ CORS `AllowedOrigins`, xác thực `X-Bridge-Key` hằng thời gian (`FixedTimeEquals`) tùy chọn cho Local API, mã hóa `BranchToken` bằng **Windows DPAPI** (`dpapi:`, tương thích ngược plaintext cũ), che bí mật trên API/log và whitelist prefix log chống path traversal.
 
 ---
 
 ## Cấu trúc dự án
 
-| File | Vai trò |
+| File / Thư mục | Vai trò |
 | :--- | :--- |
-| `Program.cs` | Điểm vào ứng dụng, đặt lại thư mục gốc, kiểm tra Mutex chống chạy trùng và mở `MainForm`. |
-| `MainForm.cs` | Giao diện khay hệ thống (System Tray), menu ngữ cảnh, bật/tắt khởi động cùng Windows và mở `appsettings.json`. |
-| `ApiServer.cs` | Khởi chạy ASP.NET Core Minimal API (`http://127.0.0.1:{Port}`), cấu hình CORS, khởi động queue và `CloudSocketClient`. |
-| `CloudSocketClient.cs` | Kết nối Socket.IO lên Cloud bằng `BranchToken`, nhận `print_job`, xử lý `print_station_rejected` và gửi ACK. |
-| `PrintQueueManager.cs` | Quản lý hàng đợi `Channel` riêng theo từng máy in, chống in trùng với `cache.json` và ghi log lỗi hàng đợi. |
-| `PrintManager.cs` | Lấy danh sách máy in Windows, gửi lệnh in LAN (`TCP/9100` + Wake Prefix + retry) và USB (`RawPrinterHelper`). |
-| `RawPrinterHelper.cs` | P/Invoke gọi `winspool.Drv` (`OpenPrinter`, `StartDocPrinter`, `WritePrinter`...) để in dữ liệu thô (`RAW`). |
-| `PagerManager.cs` | Quản lý danh sách cổng Serial COM, cache `SerialPort` thread-safe và gửi mảng byte điều khiển thẻ rung. |
-| `appsettings.example.json` | File cấu hình mẫu (copy thành `appsettings.json` khi triển khai; file thật đã nằm trong `.gitignore`). |
+| `Program.cs` | Điểm vào ứng dụng, đặt CWD, kiểm tra `Mutex` chống chạy trùng và mở `MainForm`. |
+| `MainForm.cs` | System Tray ẩn, double-click mở Dashboard, Balloon Tip cảnh báo, menu kiểm tra cập nhật & thoát sạch. |
+| `ApiServer.cs` | Kestrel Minimal API (`http://127.0.0.1:{Port}`), CORS, middleware `X-Bridge-Key`, 20 route REST + Dashboard. |
+| `DashboardHtml.cs` | Mini Local Web Dashboard HTML/CSS/JS thuần nhúng trực tiếp (offline, không CDN). |
+| `CloudSocketClient.cs` | Kết nối Socket.IO (`print_job`, `pager_ring`, `print_station_rejected`, 6 lệnh `remote_*`), gửi ACK & heartbeat. |
+| `ConfigManager.cs` | Đọc/ghi nguyên tử `appsettings.json`, che bí mật, mã hóa/giải mã DPAPI và phát hot-reload. |
+| `SecurityHelper.cs` | Windows DPAPI (`dpapi:` prefix) & so sánh `X-Bridge-Key` hằng thời gian. |
+| `PrintQueueManager.cs` | `PriorityPrinterQueue`, idempotency `cache.json`, Circuit Breaker, Auto-Failover, DLQ & `PendingJobCount`. |
+| `PrintResilienceModels.cs` | `PrinterCircuitState`, `FailedPrintJob`, `DeadLetterQueueStore` (`dlq.json`). |
+| `PrintManager.cs` | Liệt kê máy in Windows, in LAN bất đồng bộ (`PrintViaIpAsync`, Wake Prefix, Retry), điều hướng in USB. |
+| `RawPrinterHelper.cs` | P/Invoke Unicode `winspool.Drv` gửi byte `RAW` và đọc `GetPrinterW` Level 6 (`PRINTER_INFO_6`). |
+| `PrinterStatusService.cs` | Giải mã cảm biến `ESC/POS DLE EOT 1..4` (LAN) & Win32 status flags (USB). |
+| `DeviceDiscoveryService.cs` | Quét máy in LAN subnet private, đọc Registry PnP nhận diện chip USB-Serial & resolve cổng COM. |
+| `PagerManager.cs` | Cache `SerialPort` thread-safe (đủ 4 tham số) & điều tiết sóng RF (`MinIntervalMs`). |
+| `AutoUpdateService.cs` | Kiểm tra GitHub Releases, xác thực SHA256, Zero-Drop Wait & script cập nhật thuần `cmd.exe`. |
+| `LogHelper.cs` | Ghi log thread-safe, tự dọn log theo `RetentionDays`, whitelist prefix chống path traversal. |
+| `appsettings.example.json` | Mẫu cấu hình đầy đủ 8 section (copy thành `appsettings.json` khi triển khai). |
+| `tests/LocalPrintBridge.Tests/` | Bộ 49 unit tests `xUnit` kiểm thử bảo mật, cảm biến, hot-reload, discovery, DLQ, queue & log. |
 
 ---
 
 ## Hướng dẫn cài đặt & sử dụng (Cho cửa hàng / Thu ngân)
 
-1. Giải nén gói phát hành (gồm `LocalPrintBridge.exe` và `appsettings.json`) vào thư mục cố định (ví dụ `C:\LocalPrintBridge` hoặc `D:\LocalPrintBridge`).
-2. Cấu hình `CloudWsUrl` và `BranchToken` trong `appsettings.json` (nếu dùng chế độ Cloud Print Station).
-3. Nhấp đúp chuột vào `LocalPrintBridge.exe`. Phần mềm chạy ngầm dưới **khay hệ thống (System Tray)** ở góc phải màn hình, không mở cửa sổ.
-4. **Click chuột phải vào biểu tượng** ở khay hệ thống để mở menu quản lý:
-   - **Trạng thái: Đang chạy (Port 1234)**: Hiển thị cổng Local HTTP API đang hoạt động.
-   - **Khởi động cùng Windows**: Bật/tắt tự chạy khi mở máy (mặc định tự bật ở lần chạy đầu tiên).
-   - **Cấu hình hệ thống (Sửa Port)**: Mở trực tiếp file `appsettings.json` bằng Notepad. Lưu lại và khởi động lại ứng dụng để áp dụng.
-   - **Thoát phần mềm**: Dọn icon khỏi khay hệ thống và đóng tiến trình ngay lập tức.
+1. Giải nén gói phát hành vào thư mục cố định (ví dụ `C:\LocalPrintBridge`).
+2. Chạy `LocalPrintBridge.exe`. Ứng dụng chạy ngầm dưới **khay hệ thống (System Tray)**.
+3. **Nhấp đúp** vào biểu tượng System Tray (hoặc chuột phải → **Mở Bảng điều khiển (Web Dashboard)**) để mở `http://127.0.0.1:1234/`.
+4. Các mục trên menu chuột phải System Tray:
+   - **Trạng thái: Đang chạy (Port 1234)** & **Cloud: ...**
+   - **Mở Bảng điều khiển (Web Dashboard)**
+   - **Khởi động cùng Windows** (mặc định tự bật ở lần chạy đầu tiên)
+   - **Mở file appsettings.json (Notepad)**
+   - **Kiểm tra cập nhật**
+   - **Thoát phần mềm** (dừng sạch Queue, Cloud, COM và HTTP server)
 
 ---
 
 ## Cấu hình `appsettings.json`
 
-Sao chép từ `appsettings.example.json` và điều chỉnh theo môi trường thực tế:
+Sao chép từ `appsettings.example.json` và điều chỉnh theo môi trường thực tế (không commit `appsettings.json` chứa secret thật lên Git):
 
 ```json
 {
   "ServerConfig": {
-    "Port": 1234
+    "Port": 1234,
+    "AllowedOrigins": []
   },
   "CloudConfig": {
     "CloudWsUrl": "ws://localhost:3000/dashboard",
-    "BranchToken": "YOUR_BRANCH_TOKEN_HERE"
+    "BranchToken": "YOUR_BRANCH_TOKEN_HERE",
+    "HeartbeatIntervalSeconds": 60
   },
   "PrinterConfig": {
     "ConnectTimeoutMs": 3000,
@@ -85,44 +105,90 @@ Sao chép từ `appsettings.example.json` và điều chỉnh theo môi trườn
     "ReceiveTimeoutMs": 5000,
     "MaxRetries": 3,
     "WarmupDelayMs": 150
+  },
+  "PagerConfig": {
+    "PreferredHardwareId": "",
+    "MinIntervalMs": 250
+  },
+  "ResilienceConfig": {
+    "FailureThreshold": 3,
+    "OpenDurationSeconds": 30,
+    "MaxDeadLetterJobs": 100,
+    "FallbackPrinters": {}
+  },
+  "UpdateConfig": {
+    "Enabled": true,
+    "GitHubRepo": "b0yk0k4n3m/LocalPrintBridge",
+    "CheckIntervalMinutes": 360,
+    "AutoInstall": false
+  },
+  "SecurityConfig": {
+    "EncryptBranchToken": true,
+    "LocalApiKey": ""
+  },
+  "LoggingConfig": {
+    "RetentionDays": 14
   }
 }
 ```
 
-> Lưu ý: Mục `PrinterConfig` là tùy chọn; nếu bỏ qua, phần mềm sẽ dùng các giá trị mặc định bên dưới. Không commit `appsettings.json` chứa `BranchToken` thật lên Git.
-
 | Khóa cấu hình | Mặc định | Mô tả |
-| :--- | :--- | :--- |
-| `ServerConfig:Port` | `1234` | Cổng HTTP local lắng nghe tại `http://127.0.0.1:{Port}`. |
-| `CloudConfig:CloudWsUrl` | — | URL Socket.IO của Backend (vd: `ws://localhost:3000/dashboard` hoặc `wss://domain/dashboard`). |
-| `CloudConfig:BranchToken` | — | Token định danh chi nhánh dùng để xác thực trạm in với Cloud. |
-| `PrinterConfig:ConnectTimeoutMs` | `3000` | Thời gian chờ tối đa (ms) khi mở kết nối TCP tới máy in LAN. |
+| :--- | :---: | :--- |
+| `ServerConfig:Port` | `1234` | Cổng HTTP local (`1024..65535`). Đổi cổng cần khởi động lại ứng dụng. |
+| `ServerConfig:AllowedOrigins` | `[]` | Danh sách origin CORS cho phép; trống sẽ giữ `AllowAll`. |
+| `CloudConfig:CloudWsUrl` | — | URL Socket.IO của Backend (`ws://` / `wss://`). Trống sẽ tắt Cloud. |
+| `CloudConfig:BranchToken` | — | Token chi nhánh (tự mã hóa `dpapi:` khi lưu qua Dashboard). |
+| `CloudConfig:HeartbeatIntervalSeconds` | `60` | Chu kỳ gửi `station_heartbeat` (giây). Đặt `<= 0` để tắt. |
+| `PrinterConfig:ConnectTimeoutMs` | `3000` | Timeout mở TCP tới máy in LAN (ms). |
 | `PrinterConfig:SendTimeoutMs` | `5000` | Timeout gửi dữ liệu TCP (ms). |
 | `PrinterConfig:ReceiveTimeoutMs` | `5000` | Timeout nhận phản hồi TCP (ms). |
-| `PrinterConfig:MaxRetries` | `3` | Số lần thử lại tối đa khi kết nối máy in LAN gặp lỗi tạm thời. |
-| `PrinterConfig:WarmupDelayMs` | `150` | Thời gian chờ (ms) sau khi gửi *Wake Prefix* để đánh thức máy in ngủ đông. |
+| `PrinterConfig:MaxRetries` | `3` | Số lần retry tối đa khi lỗi TCP tạm thời. |
+| `PrinterConfig:WarmupDelayMs` | `150` | Thời gian chờ sau Wake Prefix (ms). |
+| `PagerConfig:PreferredHardwareId` | `""` | Ghim cổng COM thẻ rung theo Hardware ID. |
+| `PagerConfig:MinIntervalMs` | `250` | Khoảng nghỉ tối thiểu giữa 2 lệnh RF (`0..2000` ms). |
+| `ResilienceConfig:FailureThreshold` | `3` | Số lỗi liên tiếp để mở Circuit Breaker. |
+| `ResilienceConfig:OpenDurationSeconds` | `30` | Thời gian giữ mạch `Open` trước khi thử `HalfOpen`. |
+| `ResilienceConfig:MaxDeadLetterJobs` | `100` | Số bill lỗi tối đa lưu trong `dlq.json`. |
+| `ResilienceConfig:FallbackPrinters` | `{}` | Map máy in chính → mảng máy dự phòng (vd: `{ "192.168.1.50:9100": ["192.168.1.51:9100"] }`). |
+| `UpdateConfig:Enabled` | `true` | Bật/tắt tự kiểm tra cập nhật nền. |
+| `UpdateConfig:GitHubRepo` | `b0yk0k4n3m/LocalPrintBridge` | Repo nguồn trên GitHub Releases. |
+| `UpdateConfig:CheckIntervalMinutes` | `360` | Chu kỳ kiểm tra cập nhật (`15..10080` phút). |
+| `UpdateConfig:AutoInstall` | `false` | Tự tải và áp dụng ngay khi có bản mới. |
+| `SecurityConfig:EncryptBranchToken` | `true` | Tự mã hóa DPAPI khi lưu `BranchToken` mới. |
+| `SecurityConfig:LocalApiKey` | `""` | Khóa bảo vệ Local API qua header `X-Bridge-Key` (bỏ trống để tắt). |
+| `LoggingConfig:RetentionDays` | `14` | Số ngày lưu giữ file log trong `Logs/`. |
 
 ---
 
 ## Tài liệu Local HTTP API
 
-Base URL mặc định: `http://127.0.0.1:1234` (tất cả endpoint đều bật CORS).
+Base URL mặc định: `http://127.0.0.1:1234`  
+Nếu cấu hình `SecurityConfig:LocalApiKey`, mọi request `/api/*` (trừ `GET /api/health` và `OPTIONS`) cần gửi kèm header `X-Bridge-Key: <key>`.
 
-### 1. `GET /api/printers` — Lấy danh sách máy in Windows
+| Method | Endpoint | Mô tả ngắn |
+| :---: | :--- | :--- |
+| `GET` | `/` | Mini Local Web Dashboard (`text/html`). |
+| `GET` | `/api/health` | Sức khỏe hệ thống (`version`, `port`, `cloud`, `queues.activePrinters/cachedJobs/deadLetterCount`). |
+| `GET` | `/api/printers` | Danh sách máy in đã cài trên Windows. |
+| `GET` | `/api/printers/discover` | Quét máy in LAN (`?port=9100&timeoutMs=300`). |
+| `GET` | `/api/printers/status` | Kiểm tra cảm biến thực tế (`?type=LAN\|USB&target=...`). |
+| `GET` | `/api/printers/statuses` | Toàn bộ trạng thái máy in đã cache. |
+| `POST` | `/api/printers/test` | Gửi bill test ESC/POS (`{ "type": "LAN", "target": "..." }`). |
+| `GET` | `/api/printers/circuits` | Trạng thái Circuit Breaker từng máy in. |
+| `POST` | `/api/printers/circuits/reset` | Reset Circuit Breaker (`?target=...` hoặc toàn bộ). |
+| `POST` | `/api/print` | Đưa lệnh in vào hàng đợi (hỗ trợ thêm `Priority`, `FallbackTargets`). |
+| `GET` | `/api/jobs/failed` | Danh sách bill lỗi trong DLQ (`{ jobs, count }`). |
+| `POST` | `/api/jobs/failed/{id}/reprint` | In lại bill lỗi từ DLQ (body tùy chọn `{ "type": "...", "target": "..." }`). |
+| `DELETE` | `/api/jobs/failed/{id}` | Xóa bill lỗi khỏi DLQ. |
+| `GET` | `/api/serial-ports` | Danh sách cổng COM (`ports` + `details` gồm `friendlyName`, `hardwareId`, `isLikelyPager`). |
+| `POST` | `/api/pager/ring` | Gửi lệnh rung thẻ qua hàng đợi RF pacing (trả thêm `comPort` thực tế). |
+| `GET` | `/api/config` | Đọc cấu hình đã che bí mật (`hasBranchToken`, `hasLocalApiKey`). |
+| `PUT` | `/api/config` | Validate, lưu nguyên tử & áp dụng nóng (`{ saved, requiresRestart }`). |
+| `GET` | `/api/logs` | Đọc log ngày hôm nay (`?prefix=CloudLog&lines=100`, whitelist 5 prefix). |
+| `GET` | `/api/update/check` | Kiểm tra bản cập nhật mới từ GitHub Releases. |
+| `POST` | `/api/update/apply` | Tải, xác thực SHA256 và áp dụng bản cập nhật (zero-drop). |
 
-- **Response (`200 OK`)**:
-
-```json
-[
-  "Microsoft Print to PDF",
-  "Xprinter XP-N160I",
-  "EPSON TM-T82 Receipt"
-]
-```
-
-### 2. `POST /api/print` — Gửi lệnh in vào hàng đợi
-
-- **Request Body (`application/json`)**:
+### Ví dụ `POST /api/print` (có ưu tiên & failover)
 
 ```json
 {
@@ -131,210 +197,76 @@ Base URL mặc định: `http://127.0.0.1:1234` (tất cả endpoint đều bậ
   "Target": "192.168.1.150:9100",
   "Base64Data": "G0Bce0EBMQA=",
   "PrinterLanguage": "ESCPOS",
-  "AttemptCount": 1
+  "AttemptCount": 1,
+  "Priority": 1,
+  "FallbackTargets": ["192.168.1.151:9100", "usb:Xprinter XP-N160I"]
 }
 ```
 
-| Trường | Bắt buộc | Mô tả |
-| :--- | :---: | :--- |
-| `JobId` | Không | Mã lệnh in để kiểm tra idempotency và gửi ACK (nếu có). |
-| `Type` | Có | `"LAN"` (TCP/IP port `9100`) hoặc `"USB"` (Windows Printer Driver). Nếu gửi `"LAN"` nhưng `Target` không chứa dấu `.` và không bắt đầu bằng `http`, hệ thống tự động chuyển về `"USB"` (và cắt hậu tố `:9100` nếu có). |
-| `Target` | Có | Với `LAN`: IP hoặc `IP:Port` (mặc định port `9100`). Với `USB`: Tên máy in lấy từ `/api/printers` (hỗ trợ tiền tố `usb:`). |
-| `Base64Data` | Có | Mảng byte nhị phân thô (`ESC/POS` hoặc `TSPL`) đã mã hóa Base64. |
-| `PrinterLanguage` | Không | `"ESCPOS"` (mặc định) hoặc `"TSPL"`. |
-| `AttemptCount` | Không | Số lần thử của job (mặc định `1`). Dùng cùng `JobId` để chống in lặp. |
-
-- **Response (`200 OK`)**:
-
-```json
-{
-  "status": "Queued",
-  "message": "Lệnh in đã được đưa vào hàng đợi thành công"
-}
-```
-
-- **Ví dụ JavaScript (gửi lệnh cắt giấy ESC/POS)**:
-
-```javascript
-const cutPaperCommand = new Uint8Array([0x1D, 0x56, 0x41, 0x00]);
-
-function toBase64(bytes) {
-  let binary = "";
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return window.btoa(binary);
-}
-
-const res = await fetch("http://127.0.0.1:1234/api/print", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({
-    Type: "LAN",
-    Target: "192.168.1.150:9100",
-    PrinterLanguage: "ESCPOS",
-    Base64Data: toBase64(cutPaperCommand),
-  }),
-});
-
-console.log(await res.json()); // { status: "Queued", message: "..." }
-```
-
-### 3. `GET /api/serial-ports` — Lấy danh sách cổng Serial COM
-
-- **Response (`200 OK`)**:
-
-```json
-{
-  "ports": ["COM3", "COM4"]
-}
-```
-
-### 4. `POST /api/pager/ring` — Gửi lệnh gọi thẻ rung qua cổng COM
-
-- **Request Body (`application/json`)**:
-
-```json
-{
-  "PagerId": 12,
-  "Base64Command": "AAECAwQ=",
-  "ComPort": "COM3",
-  "BaudRate": 9600,
-  "DataBits": 8,
-  "StopBits": 1,
-  "Parity": "none"
-}
-```
-
-| Trường | Mặc định | Mô tả |
-| :--- | :--- | :--- |
-| `PagerId` | — | Số thẻ rung cần gọi. |
-| `Base64Command` | — | Chuỗi byte lệnh điều khiển thẻ rung mã hóa Base64 (bắt buộc). |
-| `ComPort` | `null` | Tên cổng COM (vd: `"COM3"`). Nếu để trống, tự chọn cổng COM đầu tiên tìm thấy. |
-| `BaudRate` | `9600` | Tốc độ truyền (baud rate). |
-| `DataBits` | `8` | Số bit dữ liệu. |
-| `StopBits` | `1` | Stop bits (`1` hoặc `2`). |
-| `Parity` | `"none"` | `"none"`, `"even"`, `"odd"`, `"mark"`, hoặc `"space"`. |
-
-- **Response (`200 OK`)**:
-
-```json
-{
-  "status": "OK",
-  "message": "Đã gửi lệnh rung thẻ #12 thành công",
-  "pagerId": 12
-}
-```
+- `Priority`: `> 0` (High), `0` (Normal), `< 0` (Low).
+- `FallbackTargets`: tùy chọn; được gộp với `ResilienceConfig:FallbackPrinters[Target]`.
 
 ---
 
 ## Giao thức Cloud Print Station (Socket.IO)
 
-Khi `CloudConfig:CloudWsUrl` và `CloudConfig:BranchToken` đều được cấu hình:
-
-- Ứng dụng tự chuyển giao thức `ws://` → `http://`, `wss://` → `https://` để tương thích handshake HTTP polling của `SocketIOClient`.
-- Xác thực kết nối qua `Auth: { token: "<BranchToken>" }` với chế độ tự kết nối lại (`Reconnection = true`).
-
-### Quy ước `printerKey`
-
-| Định dạng `printerKey` | Loại kết nối được suy ra |
-| :--- | :--- |
-| `usb:TEN_MAY_IN` hoặc `com:...` | `USB` (in qua Windows Driver; tự bỏ tiền tố `usb:`) |
-| `192.168.1.50:9100` (hoặc IP) | `LAN` (in qua TCP/IP; mặc định port `9100`) |
+- **Kết nối:** tự chuyển `ws://` → `http://`, `wss://` → `https://`; xác thực `Auth: { token: "<BranchToken>" }`; `Reconnection = true`.
+- **Quy ước `printerKey`:** `usb:TEN_MAY_IN` / `com:...` → `USB`; `IP:PORT` hoặc `IP` → `LAN` (mặc định `9100`).
 
 ### Sự kiện nhận từ Backend
+- `print_job`: batch lệnh in (hỗ trợ thêm `priority`, `fallbackTargets`).
+- `pager_ring`: lệnh gọi thẻ rung (hỗ trợ `{ data: [...] }` hoặc object đơn; nhận `base64Command` hoặc `command`).
+- `print_station_rejected`: cảnh báo trùng trạm in trong cùng chi nhánh.
+- **Lệnh chẩn đoán / điều khiển từ xa:** `remote_test_print`, `remote_get_logs`, `remote_discover_printers`, `remote_get_dlq`, `remote_reprint_dlq`, `remote_reload_config`.
 
-- **`print_job`**:
-
-```json
-{
-  "data": [
-    {
-      "id": "job-uuid",
-      "printerKey": "192.168.1.50:9100",
-      "payload": "G0Bce0EBMQA=",
-      "payloadFormat": "ESCPOS",
-      "type": "KITCHEN",
-      "attemptCount": 1
-    }
-  ]
-}
-```
-
-- **`print_station_rejected`**: Phát ra khi đã có một trạm in khác trong cùng chi nhánh đang active; ứng dụng sẽ ghi log và hiển thị hộp thoại cảnh báo xung đột trạm in.
-
-### Sự kiện ACK gửi ngược về Backend
-
-| Sự kiện | Thời điểm gửi | Payload |
-| :--- | :--- | :--- |
-| `print_job_received` | Ngay khi nhận từ Socket và sau khi đưa vào hàng đợi | `{ printJobId }` / `{ printJobId, attemptCount }` |
-| `print_job_started` | Bắt đầu xử lý in từ worker | `{ printJobId, attemptCount }` |
-| `print_job_success` | In thành công | `{ printJobId, attemptCount }` |
-| `print_job_failed` | Lỗi in hoặc job bị hủy do máy in đang lỗi/offline | `{ printJobId, attemptCount, errorMessage }` |
+### Sự kiện gửi ngược về Backend
+- `print_job_received`, `print_job_started`, `print_job_success` (kèm `actualTarget`, `isFailover`), `print_job_failed`.
+- `pager_ring_success` (`{ requestId, pagerId, comPort }`), `pager_ring_failed` (`{ requestId, pagerId, errorMessage }`).
+- `station_heartbeat` (định kỳ theo `HeartbeatIntervalSeconds`).
+- `printer_status_changed` (`PrinterHealthStatus` khi đổi trạng thái cảm biến).
+- `remote_command_result` (`{ commandId, command, success, data, error }`).
 
 ---
 
-## Hướng dẫn Build & Publish (Cho Lập trình viên)
+## Hướng dẫn Build, Test & Publish (Cho Lập trình viên)
 
 ### Yêu cầu môi trường
 - Windows 10/11 (x64)
 - [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (`net8.0-windows`)
 
-### Chạy phát triển (Development)
+### Build & chạy unit tests
 
-```bash
-# 1. Sao chép file cấu hình mẫu
+```bat
 copy appsettings.example.json appsettings.json
-
-# 2. Chỉnh sửa CloudWsUrl / BranchToken / Port trong appsettings.json
-
-# 3. Chạy ứng dụng
-dotnet run
+dotnet build LocalPrintBridge.sln
+dotnet test LocalPrintBridge.sln
 ```
 
-### Đóng gói bản phát hành độc lập (Self-Contained Single-File)
+### Đóng gói bản độc lập (Self-Contained Single-File)
 
-Không yêu cầu máy cửa hàng cài đặt sẵn .NET Runtime:
-
-```bash
-dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+```bat
+dotnet publish LocalPrintBridge.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
 ```
-
-File đầu ra nằm tại `bin\Release\net8.0-windows\win-x64\publish\`.
 
 ### Phát hành tự động qua GitHub Releases
 
-Repo đã cấu hình workflow [.github/workflows/release.yml](.github/workflows/release.yml) tự động build `win-x64` single-file, đóng gói `LocalPrintBridge-win-x64.zip` kèm `SHA256SUMS.txt` và đăng lên GitHub Releases:
-
-```bash
-# Tạo tag phiên bản mới và đẩy lên GitHub để kích hoạt build & release
-git tag -a v2.1.1 -m "Release v2.1.1"
-git push origin v2.1.1
+```bat
+git tag -a v3.0.0 -m "Release v3.0.0"
+git push origin v3.0.0
 ```
-
-Hoặc chạy thủ công trên GitHub tại tab **Actions → Build & Release LocalPrintBridge → Run workflow** và nhập tag phiên bản mong muốn.
 
 ---
 
-## Ghi log & Xử lý sự cố thường gặp
+## Ghi log & Dữ liệu cục bộ
 
-Ứng dụng tạo thư mục `Logs/` và file `cache.json` ngay cạnh `LocalPrintBridge.exe`:
-
-| File | Nội dung |
+| File / Thư mục | Nội dung |
 | :--- | :--- |
-| `Logs/CloudLog_yyyyMMdd.txt` | Trạng thái kết nối Cloud Socket.IO, lệnh `print_job` nhận về và lỗi xử lý. |
-| `Logs/ErrorLog_yyyyMMdd.txt` | Lỗi khi đẩy request từ `/api/print` vào hàng đợi. |
-| `Logs/QueueError_yyyyMMdd.txt` | Lỗi xảy ra trong quá trình gửi lệnh tới máy in LAN/USB. |
-| `Logs/PagerLog_yyyyMMdd.txt` | Lịch sử byte hex đã gửi ra cổng COM (thẻ rung). |
-| `Logs/PagerErrorLog_yyyyMMdd.txt` | Lỗi khi mở cổng COM hoặc gửi lệnh rung thẻ. |
-| `cache.json` | Cache chống in trùng (`JobId` + `AttemptCount`). |
-
-### Xử lý nhanh các lỗi phổ biến
-
-| Triệu chứng | Nguyên nhân & Cách khắc phục |
-| :--- | :--- |
-| Cảnh báo `Cổng 1234 đang bị phần mềm khác chiếm dụng` | Mở menu khay hệ thống → **Cấu hình hệ thống (Sửa Port)**, đổi `ServerConfig:Port` sang cổng khác (vd: `1235`, `8080`), lưu lại và khởi động lại ứng dụng. |
-| Hộp thoại `Lỗi Xung Đột Trạm In` (`print_station_rejected`) | Đang có một máy tính khác trong cùng chi nhánh chạy `LocalPrintBridge` với cùng `BranchToken`. Chỉ giữ duy nhất 1 trạm in active cho mỗi chi nhánh. |
-| Không kết nối được máy in LAN (`QueueError_*.txt`) | Kiểm tra dây mạng/Wi-Fi, ping IP máy in, xác nhận đúng port `9100`, hoặc tăng `ConnectTimeoutMs` / `MaxRetries` trong `PrinterConfig`. |
-| Lỗi `Cổng COMx đang bị phần mềm khác chiếm dụng!` | Đóng phần mềm khác đang mở cổng COM đó hoặc kiểm tra lại `ComPort` trong request `/api/pager/ring`. |
-| Báo `Phần mềm Print Bridge đang chạy!` | Đã có sẵn tiến trình chạy ngầm dưới khay hệ thống (System Tray) hoặc trong Task Manager. |
+| `Logs/CloudLog_yyyyMMdd.txt` | Kết nối Cloud, `print_job`, `pager_ring`, telemetry, lỗi giải mã DPAPI & remote command. |
+| `Logs/ErrorLog_yyyyMMdd.txt` | Lỗi API `/api/print`, in thử, kiểm tra trạng thái, auto-update. |
+| `Logs/QueueError_yyyyMMdd.txt` | Lỗi gửi lệnh in tới máy LAN/USB và lỗi Base64. |
+| `Logs/PagerLog_yyyyMMdd.txt` | Lịch sử byte hex gửi ra cổng COM thẻ rung. |
+| `Logs/PagerErrorLog_yyyyMMdd.txt` | Lỗi gọi thẻ rung qua cổng COM. |
+| `cache.json` | Cache chống in trùng `(JobId, AttemptCount)`. |
+| `dlq.json` | Hàng đợi bill lỗi Dead-Letter Queue (in lại từ Dashboard/Cloud). |
+| `updates/` | Gói cập nhật tải về, `SHA256SUMS.txt`, `staging/` và `apply_update.cmd`. |
+| `LocalPrintBridge.exe.bak` | Bản sao lưu tự động tạo trước khi áp dụng bản cập nhật mới. |

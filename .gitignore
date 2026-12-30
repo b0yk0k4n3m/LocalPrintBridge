@@ -19,3 +19,11 @@ appsettings.json
 Logs/
 cache.json
 cache.json.tmp
+dlq.json
+dlq.json.tmp
+updates/
+*.bak
+
+# AI agent logs
+command-code.log
+.commandcode/

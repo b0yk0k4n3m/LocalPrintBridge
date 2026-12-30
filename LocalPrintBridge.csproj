@@ -13,14 +13,20 @@
 		<Company>WebPOS</Company>
 		<Description>Local Print Bridge - Kết nối máy in và thẻ rung cho hệ thống POS</Description>
 		<Copyright>© 2024-2026 WebPOS. All rights reserved.</Copyright>
-		<Version>2.1.0</Version>
-		<FileVersion>2.1.0.0</FileVersion>
-		<InformationalVersion>2.1.0-pager</InformationalVersion>
+		<Version>3.0.0</Version>
+		<FileVersion>3.0.0.0</FileVersion>
+		<InformationalVersion>3.0.0-smart</InformationalVersion>
 
 		<!-- Application icon (đặt file app.ico vào thư mục gốc project) -->
 		<ApplicationIcon Condition="Exists('app.ico')">app.ico</ApplicationIcon>
+		<ApplicationManifest>app.manifest</ApplicationManifest>
+		<ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
 	</PropertyGroup>
 	<ItemGroup>
+		<Compile Remove="tests\**" />
+		<Content Remove="tests\**" />
+		<EmbeddedResource Remove="tests\**" />
+		<None Remove="tests\**" />
 		<!-- Thay 'Include' bằng 'Update' để tránh lỗi trùng lặp -->
 		<Content Update="appsettings.json">
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -32,6 +38,7 @@
 	<ItemGroup>
 		<PackageReference Include="SocketIOClient" Version="3.1.2" />
 		<PackageReference Include="System.IO.Ports" Version="8.0.0" />
+		<PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
 	</ItemGroup>
 
 </Project>

@@ -1,6 +1,10 @@
 using System;
-using System.IO.Ports;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO.Ports;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Configuration;
 
 namespace LocalPrintBridge
 {
@@ -14,12 +18,81 @@ namespace LocalPrintBridge
         private readonly ConcurrentDictionary<string, SerialPort> _openPorts = new();
         private readonly object _lockObj = new();
 
+        private readonly DeviceDiscoveryService _discoveryService;
+        private string? _preferredHardwareId;
+        private int _minIntervalMs = 250;
+        private readonly ConcurrentDictionary<string, SemaphoreSlim> _portSemaphores = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, DateTime> _lastSentAtUtc = new(StringComparer.OrdinalIgnoreCase);
+
+        public PagerManager(DeviceDiscoveryService? discoveryService = null)
+        {
+            _discoveryService = discoveryService ?? new DeviceDiscoveryService();
+            ReloadConfig();
+        }
+
+        /// <summary>
+        /// Đọc lại cấu hình PagerConfig từ appsettings.json (hỗ trợ hot-reload).
+        /// </summary>
+        public void ReloadConfig()
+        {
+            try
+            {
+                var builder = new ConfigurationBuilder()
+                    .SetBasePath(AppDomain.CurrentDomain.BaseDirectory)
+                    .AddJsonFile("appsettings.json", optional: true, reloadOnChange: false);
+                var config = builder.Build();
+
+                _preferredHardwareId = config["PagerConfig:PreferredHardwareId"];
+                int minInterval = config.GetValue<int>("PagerConfig:MinIntervalMs", 250);
+                _minIntervalMs = Math.Clamp(minInterval, 0, 2000);
+            }
+            catch
+            {
+                _preferredHardwareId = null;
+                _minIntervalMs = 250;
+            }
+        }
+
+        public List<SerialPortInfo> GetDetailedPorts() => _discoveryService.GetDetailedSerialPorts();
+
         /// <summary>
         /// Trả về danh sách tất cả các cổng COM đang có trên máy (vd: COM3, COM4...)
         /// </summary>
         public string[] GetAvailablePorts()
         {
             return SerialPort.GetPortNames();
+        }
+
+        public async Task<string> EnqueuePagerCommandAsync(
+            string? comPort,
+            byte[] commandBytes,
+            int baudRate = 9600,
+            int dataBits = 8,
+            int stopBits = 1,
+            string parity = "none",
+            CancellationToken ct = default)
+        {
+            string resolvedPort = _discoveryService.ResolveComPort(comPort, _preferredHardwareId);
+            var semaphore = _portSemaphores.GetOrAdd(resolvedPort, _ => new SemaphoreSlim(1, 1));
+
+            await semaphore.WaitAsync(ct);
+            try
+            {
+                if (_minIntervalMs > 0 && _lastSentAtUtc.TryGetValue(resolvedPort, out var lastUtc))
+                {
+                    int remainingMs = _minIntervalMs - (int)(DateTime.UtcNow - lastUtc).TotalMilliseconds;
+                    if (remainingMs > 0)
+                        await Task.Delay(remainingMs, ct);
+                }
+
+                SendPagerCommand(resolvedPort, commandBytes, baudRate, dataBits, stopBits, parity);
+                _lastSentAtUtc[resolvedPort] = DateTime.UtcNow;
+                return resolvedPort;
+            }
+            finally
+            {
+                semaphore.Release();
+            }
         }
 
         /// <summary>
@@ -39,14 +112,11 @@ namespace LocalPrintBridge
             int stopBits = 1,
             string parity = "none")
         {
-            // Tự detect cổng COM nếu không chỉ định
-            if (string.IsNullOrWhiteSpace(comPort))
-            {
-                var ports = GetAvailablePorts();
-                if (ports.Length == 0)
-                    throw new Exception("Không tìm thấy cổng COM nào trên máy tính!");
-                comPort = ports[0]; // Dùng cổng đầu tiên
-            }
+            // Tự detect cổng COM thông minh nếu không chỉ định
+            comPort = _discoveryService.ResolveComPort(comPort, _preferredHardwareId);
+
+            var parsedParity = ParseParity(parity);
+            var parsedStopBits = ParseStopBits(stopBits);
 
             lock (_lockObj)
             {
@@ -55,8 +125,11 @@ namespace LocalPrintBridge
                 // Kiểm tra xem cổng đã được cache và đang mở chưa
                 if (_openPorts.TryGetValue(comPort, out port) && port.IsOpen)
                 {
-                    // Kiểm tra config có khớp không
-                    if (port.BaudRate != baudRate || port.DataBits != dataBits)
+                    // Kiểm tra đầy đủ 4 thông số cấu hình
+                    if (port.BaudRate != baudRate ||
+                        port.DataBits != dataBits ||
+                        port.Parity != parsedParity ||
+                        port.StopBits != parsedStopBits)
                     {
                         // Config khác → đóng rồi mở lại
                         SafeClosePort(port);
@@ -72,9 +145,11 @@ namespace LocalPrintBridge
                 // Mở cổng mới nếu chưa có
                 if (port == null)
                 {
-                    port = new SerialPort(comPort, baudRate, ParseParity(parity), dataBits, ParseStopBits(stopBits));
-                    port.WriteTimeout = 3000;
-                    port.ReadTimeout = 3000;
+                    port = new SerialPort(comPort, baudRate, parsedParity, dataBits, parsedStopBits)
+                    {
+                        WriteTimeout = 3000,
+                        ReadTimeout = 3000
+                    };
 
                     try
                     {
@@ -114,11 +189,14 @@ namespace LocalPrintBridge
         /// </summary>
         public void CloseAll()
         {
-            foreach (var kv in _openPorts)
+            lock (_lockObj)
             {
-                SafeClosePort(kv.Value);
+                foreach (var kv in _openPorts)
+                {
+                    SafeClosePort(kv.Value);
+                }
+                _openPorts.Clear();
             }
-            _openPorts.Clear();
         }
 
         private static void SafeClosePort(SerialPort? port)
@@ -155,16 +233,8 @@ namespace LocalPrintBridge
 
         private static void LogPagerCommand(string comPort, byte[] data)
         {
-            try
-            {
-                string logDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Logs");
-                Directory.CreateDirectory(logDir);
-                string logFile = Path.Combine(logDir, $"PagerLog_{DateTime.Now:yyyyMMdd}.txt");
-                string hex = BitConverter.ToString(data).Replace("-", " ");
-                string logMessage = $"[{DateTime.Now:HH:mm:ss}] Sent to {comPort}: {hex}\n";
-                File.AppendAllText(logFile, logMessage);
-            }
-            catch { /* Logging should never crash the app */ }
+            string hex = BitConverter.ToString(data).Replace("-", " ");
+            LogHelper.Write("PagerLog", $"Sent to {comPort}: {hex}");
         }
     }
 }

@@ -1,28 +1,45 @@
+using System;
+using System.Collections.Generic;
 using System.Drawing.Printing;
 using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Configuration;
 
 namespace LocalPrintBridge
 {
     public class PrintManager
     {
-        private readonly int _connectTimeoutMs;
-        private readonly int _sendTimeoutMs;
-        private readonly int _receiveTimeoutMs;
-        private readonly int _maxRetries;
-        private readonly int _warmupDelayMs;
+        private int _connectTimeoutMs = 3000;
+        private int _sendTimeoutMs = 5000;
+        private int _receiveTimeoutMs = 5000;
+        private int _maxRetries = 3;
+        private int _warmupDelayMs = 150;
 
         public PrintManager()
         {
-            var builder = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
-                .SetBasePath(AppDomain.CurrentDomain.BaseDirectory)
-                .AddJsonFile("appsettings.json", optional: true, reloadOnChange: true);
-            var config = builder.Build();
+            ReloadConfig();
+        }
 
-            _connectTimeoutMs = config.GetValue<int>("PrinterConfig:ConnectTimeoutMs", 3000);
-            _sendTimeoutMs = config.GetValue<int>("PrinterConfig:SendTimeoutMs", 5000);
-            _receiveTimeoutMs = config.GetValue<int>("PrinterConfig:ReceiveTimeoutMs", 5000);
-            _maxRetries = config.GetValue<int>("PrinterConfig:MaxRetries", 3);
-            _warmupDelayMs = config.GetValue<int>("PrinterConfig:WarmupDelayMs", 150);
+        public void ReloadConfig()
+        {
+            try
+            {
+                var builder = new ConfigurationBuilder()
+                    .SetBasePath(AppDomain.CurrentDomain.BaseDirectory)
+                    .AddJsonFile("appsettings.json", optional: true, reloadOnChange: false);
+                var config = builder.Build();
+
+                _connectTimeoutMs = config.GetValue<int>("PrinterConfig:ConnectTimeoutMs", _connectTimeoutMs);
+                _sendTimeoutMs = config.GetValue<int>("PrinterConfig:SendTimeoutMs", _sendTimeoutMs);
+                _receiveTimeoutMs = config.GetValue<int>("PrinterConfig:ReceiveTimeoutMs", _receiveTimeoutMs);
+                _maxRetries = config.GetValue<int>("PrinterConfig:MaxRetries", _maxRetries);
+                _warmupDelayMs = config.GetValue<int>("PrinterConfig:WarmupDelayMs", _warmupDelayMs);
+            }
+            catch
+            {
+            }
         }
 
         // Trả về danh sách máy in đang cài trên Windows
@@ -36,77 +53,96 @@ namespace LocalPrintBridge
             return printers;
         }
 
-        // Bắn lệnh qua mạng LAN/Wifi với cơ chế Retry chuẩn xác
+        // Wrapper đồng bộ để giữ tương thích ngược
         public void PrintViaIp(string target, byte[] data, string printerLanguage = "ESCPOS")
+            => PrintViaIpAsync(target, data, printerLanguage).GetAwaiter().GetResult();
+
+        // Bắn lệnh qua mạng LAN/Wifi bất đồng bộ với cơ chế Retry chuẩn xác
+        public async Task PrintViaIpAsync(string target, byte[] data, string printerLanguage = "ESCPOS", CancellationToken cancellationToken = default)
         {
-            string ipAddress = target;
+            string ipAddress = target.Trim();
             int port = 9100;
-            if (target.Contains(":"))
+            if (ipAddress.Contains(':'))
             {
-                var parts = target.Split(':');
-                ipAddress = parts[0];
-                int.TryParse(parts[1], out port);
+                var parts = ipAddress.Split(':', 2);
+                ipAddress = parts[0].Trim();
+                if (int.TryParse(parts[1].Trim(), out int parsedPort) && parsedPort > 0 && parsedPort <= 65535)
+                {
+                    port = parsedPort;
+                }
             }
 
-            int maxRetries = _maxRetries;
+            int maxRetries = _maxRetries > 0 ? _maxRetries : 1;
             int attempt = 0;
             bool success = false;
-            Exception lastEx = null;
+            Exception? lastEx = null;
 
             while (attempt < maxRetries && !success)
             {
                 attempt++;
                 try
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+
                     // Luôn khởi tạo Socket mới, không tái sử dụng
                     using var client = new TcpClient();
-                    
+
                     // NoDelay = true để gói tin đi ngay lập tức không bị bộ đệm làm trễ
                     client.NoDelay = true;
                     client.SendTimeout = _sendTimeoutMs;
                     client.ReceiveTimeout = _receiveTimeoutMs;
 
-                    var result = client.BeginConnect(ipAddress, port, null, null);
-                    var connected = result.AsyncWaitHandle.WaitOne(TimeSpan.FromMilliseconds(_connectTimeoutMs));
-
-                    if (!connected || !client.Connected)
+                    using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     {
-                        throw new SocketException((int)SocketError.TimedOut);
+                        connectCts.CancelAfter(_connectTimeoutMs);
+                        try
+                        {
+                            await client.ConnectAsync(ipAddress, port, connectCts.Token);
+                        }
+                        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                        {
+                            throw new SocketException((int)SocketError.TimedOut);
+                        }
                     }
-
-                    client.EndConnect(result);
 
                     using var stream = client.GetStream();
                     stream.WriteTimeout = _sendTimeoutMs;
 
                     // Gửi Wake Prefix theo chuẩn của máy in
-                    if (printerLanguage == "TSPL")
-                    {
-                        // TSPL thường bỏ qua null byte hoặc space
-                        stream.Write(new byte[] { 0x00, 0x20 }, 0, 2);
-                    }
-                    else
-                    {
-                        // ESC/POS an toàn với LF
-                        stream.Write(System.Text.Encoding.ASCII.GetBytes("\n\n"), 0, 2);
-                    }
-                    stream.Flush();
+                    byte[] wakePrefix = string.Equals(printerLanguage, "TSPL", StringComparison.OrdinalIgnoreCase)
+                        ? new byte[] { 0x00, 0x20 }       // TSPL thường bỏ qua null byte hoặc space
+                        : Encoding.ASCII.GetBytes("\n\n"); // ESC/POS an toàn với LF
 
-                    // Warmup Delay cho máy in hay ngủ đông (50-100ms) SAU KHI gửi Wake Prefix
-                    System.Threading.Thread.Sleep(_warmupDelayMs);
+                    using (var prefixCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                    {
+                        prefixCts.CancelAfter(_sendTimeoutMs);
+                        await stream.WriteAsync(wakePrefix, prefixCts.Token);
+                        await stream.FlushAsync(prefixCts.Token);
+                    }
+
+                    // Warmup Delay cho máy in hay ngủ đông SAU KHI gửi Wake Prefix
+                    await Task.Delay(_warmupDelayMs, cancellationToken);
 
                     // Ghi và Flush dữ liệu thật
-                    stream.Write(data, 0, data.Length);
-                    stream.Flush();
+                    using (var writeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                    {
+                        writeCts.CancelAfter(_sendTimeoutMs);
+                        await stream.WriteAsync(data, writeCts.Token);
+                        await stream.FlushAsync(writeCts.Token);
+                    }
 
                     success = true;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw; // Đang tắt ứng dụng, không retry
                 }
                 catch (SocketException ex)
                 {
                     lastEx = ex;
                     // Chỉ retry với các lỗi rớt mạng/kẹt port tạm thời
-                    if (ex.SocketErrorCode != SocketError.TimedOut && 
-                        ex.SocketErrorCode != SocketError.ConnectionRefused && 
+                    if (ex.SocketErrorCode != SocketError.TimedOut &&
+                        ex.SocketErrorCode != SocketError.ConnectionRefused &&
                         ex.SocketErrorCode != SocketError.ConnectionReset &&
                         ex.SocketErrorCode != SocketError.HostUnreachable)
                     {
@@ -121,8 +157,8 @@ namespace LocalPrintBridge
 
                 if (!success && attempt < maxRetries)
                 {
-                    // Đợi 1.5s trước khi thử lại
-                    System.Threading.Thread.Sleep(1500);
+                    // Đợi 1.5s trước khi thử lại (không chặn thread)
+                    await Task.Delay(1500, cancellationToken);
                 }
             }
 
@@ -139,7 +175,6 @@ namespace LocalPrintBridge
             {
                 printerName = printerName.Substring(4);
             }
-            // Gọi thẳng vào class helper vừa tạo
             RawPrinterHelper.Print(printerName, data);
         }
     }
