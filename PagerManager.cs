@@ -1,0 +1,170 @@
+using System;
+using System.IO.Ports;
+using System.Collections.Concurrent;
+
+namespace LocalPrintBridge
+{
+    /// <summary>
+    /// Quản lý gửi lệnh rung thẻ qua cổng Serial (COM Port).
+    /// Tự động mở/đóng cổng, hỗ trợ nhiều request đồng thời (thread-safe).
+    /// </summary>
+    public class PagerManager
+    {
+        // Cache giữ cổng Serial đang mở (key = COM port name)
+        private readonly ConcurrentDictionary<string, SerialPort> _openPorts = new();
+        private readonly object _lockObj = new();
+
+        /// <summary>
+        /// Trả về danh sách tất cả các cổng COM đang có trên máy (vd: COM3, COM4...)
+        /// </summary>
+        public string[] GetAvailablePorts()
+        {
+            return SerialPort.GetPortNames();
+        }
+
+        /// <summary>
+        /// Gửi lệnh rung thẻ qua Serial COM port.
+        /// </summary>
+        /// <param name="comPort">Tên cổng COM (vd: "COM3"). Nếu null/empty, dùng cổng COM đầu tiên tìm thấy.</param>
+        /// <param name="commandBytes">Chuỗi byte lệnh rung (đã decode từ Base64)</param>
+        /// <param name="baudRate">Tốc độ truyền (vd: 9600)</param>
+        /// <param name="dataBits">Data bits (mặc định 8)</param>
+        /// <param name="stopBits">Stop bits (mặc định 1)</param>
+        /// <param name="parity">Parity (mặc định "none")</param>
+        public void SendPagerCommand(
+            string? comPort,
+            byte[] commandBytes,
+            int baudRate = 9600,
+            int dataBits = 8,
+            int stopBits = 1,
+            string parity = "none")
+        {
+            // Tự detect cổng COM nếu không chỉ định
+            if (string.IsNullOrWhiteSpace(comPort))
+            {
+                var ports = GetAvailablePorts();
+                if (ports.Length == 0)
+                    throw new Exception("Không tìm thấy cổng COM nào trên máy tính!");
+                comPort = ports[0]; // Dùng cổng đầu tiên
+            }
+
+            lock (_lockObj)
+            {
+                SerialPort? port = null;
+
+                // Kiểm tra xem cổng đã được cache và đang mở chưa
+                if (_openPorts.TryGetValue(comPort, out port) && port.IsOpen)
+                {
+                    // Kiểm tra config có khớp không
+                    if (port.BaudRate != baudRate || port.DataBits != dataBits)
+                    {
+                        // Config khác → đóng rồi mở lại
+                        SafeClosePort(port);
+                        _openPorts.TryRemove(comPort, out _);
+                        port = null;
+                    }
+                }
+                else
+                {
+                    port = null;
+                }
+
+                // Mở cổng mới nếu chưa có
+                if (port == null)
+                {
+                    port = new SerialPort(comPort, baudRate, ParseParity(parity), dataBits, ParseStopBits(stopBits));
+                    port.WriteTimeout = 3000;
+                    port.ReadTimeout = 3000;
+
+                    try
+                    {
+                        port.Open();
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        throw new Exception($"Cổng {comPort} đang bị phần mềm khác chiếm dụng!");
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new Exception($"Không thể mở cổng {comPort}: {ex.Message}");
+                    }
+
+                    _openPorts[comPort] = port;
+                }
+
+                // Gửi lệnh rung
+                try
+                {
+                    port.Write(commandBytes, 0, commandBytes.Length);
+                    // Log debug
+                    LogPagerCommand(comPort, commandBytes);
+                }
+                catch (Exception ex)
+                {
+                    // Cổng bị lỗi → đóng và xóa cache
+                    SafeClosePort(port);
+                    _openPorts.TryRemove(comPort, out _);
+                    throw new Exception($"Lỗi gửi lệnh rung qua {comPort}: {ex.Message}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// Đóng tất cả cổng đang mở (gọi khi thoát ứng dụng)
+        /// </summary>
+        public void CloseAll()
+        {
+            foreach (var kv in _openPorts)
+            {
+                SafeClosePort(kv.Value);
+            }
+            _openPorts.Clear();
+        }
+
+        private static void SafeClosePort(SerialPort? port)
+        {
+            try
+            {
+                if (port?.IsOpen == true)
+                    port.Close();
+                port?.Dispose();
+            }
+            catch { /* Ignore close errors */ }
+        }
+
+        private static Parity ParseParity(string parity)
+        {
+            return parity?.ToLower() switch
+            {
+                "even" => Parity.Even,
+                "odd" => Parity.Odd,
+                "mark" => Parity.Mark,
+                "space" => Parity.Space,
+                _ => Parity.None,
+            };
+        }
+
+        private static StopBits ParseStopBits(int bits)
+        {
+            return bits switch
+            {
+                2 => StopBits.Two,
+                _ => StopBits.One,
+            };
+        }
+
+        private static void LogPagerCommand(string comPort, byte[] data)
+        {
+            try
+            {
+                string logDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Logs");
+                Directory.CreateDirectory(logDir);
+                string logFile = Path.Combine(logDir, $"PagerLog_{DateTime.Now:yyyyMMdd}.txt");
+                string hex = BitConverter.ToString(data).Replace("-", " ");
+                string logMessage = $"[{DateTime.Now:HH:mm:ss}] Sent to {comPort}: {hex}\n";
+                File.AppendAllText(logFile, logMessage);
+            }
+            catch { /* Logging should never crash the app */ }
+        }
+    }
+}

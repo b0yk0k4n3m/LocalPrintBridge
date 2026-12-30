@@ -1,0 +1,21 @@
+# Build & IDE artifacts
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.staticwebassets.endpoints.json
+web.config
+
+# Published binaries in root
+*.exe
+*.dll
+*.pdb
+
+# Local secrets & runtime files
+appsettings.json
+Logs/
+cache.json
+cache.json.tmp
