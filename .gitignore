@@ -27,3 +27,5 @@ updates/
 # AI agent logs
 command-code.log
 .commandcode/
+.agents/
+docs/
